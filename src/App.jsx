@@ -386,6 +386,20 @@ function buildCSS(fontFamily, fontSize) {
     .empty-state svg { margin-bottom: 12px; opacity: .4; }
     .empty-state p { font-size: var(--fs); }
 
+    .ctag { flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px;
+      font-size: 9.5px; font-weight: 700; letter-spacing: .02em; line-height: 1; box-sizing: border-box; }
+    .cal-filter { display: flex; flex-wrap: wrap; gap: 6px; margin: -6px 0 14px; }
+    .cf-chip { border: 1.5px solid var(--border); background: var(--surface); font: inherit; font-size: var(--fs-xs);
+      padding: 5px 11px 5px 9px; border-radius: 99px; cursor: pointer; color: var(--text); display: inline-flex;
+      align-items: center; gap: 6px; white-space: nowrap; max-width: 100%; transition: var(--transition); }
+    .cf-chip.on { font-weight: 600; }
+    .cf-chip.all.on { background: var(--text); border-color: var(--text); color: var(--surface); }
+    .cf-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+    .cal-fbanner { display: flex; align-items: center; gap: 8px; font-size: var(--fs-xs); padding: 7px 12px;
+      border-radius: 10px; margin: -6px 0 14px; color: var(--text); background: var(--surface); border: 1.5px solid var(--border); }
+    .cal-fbanner button { margin-left: auto; border: none; background: none; font: inherit; font-weight: 600;
+      color: var(--accent); text-decoration: underline; cursor: pointer; padding: 0; white-space: nowrap; }
+    @media (max-width: 768px) { .cal-filter, .cal-fbanner { margin: 0 14px 10px; } }
     .cal-month { display: grid; grid-template-columns: var(--msw, 30px) minmax(0, 1fr); }
     #cal-scroll-body-mobile { --msw: 28px; }
     .cal-mstrip { min-width: 0; }
@@ -1014,6 +1028,63 @@ function useWindowWidth() {
   return w;
 }
 
+// ── Sigla del cliente (2-3 lettere) ──────────────────────────────────────────
+function autoSigla(name) {
+  const clean = String(name || "").replace(/[^A-Za-z\u00C0-\u00FF0-9\s]/g, "").trim();
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (!words.length) return "?";
+  if (/^[A-Z0-9]{2,3}$/.test(words[0])) return words[0];
+  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+  return words[0].slice(0, 2).toUpperCase();
+}
+// Sigla per ogni cliente: quella scritta nella scheda cliente, altrimenti automatica
+// (se due automatiche coincidono, la seconda viene cambiata).
+function clientSiglas(clients) {
+  const out = {}, used = new Set();
+  for (const c of clients) {
+    const own = String(c.sigla || "").trim().toUpperCase();
+    if (own) { out[c.id] = own; used.add(own); }
+  }
+  for (const c of clients) {
+    if (out[c.id]) continue;
+    const base = autoSigla(c.name);
+    let sig = base;
+    if (used.has(sig)) {
+      const letters = String(c.name || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+      sig = null;
+      for (let i = 1; i < letters.length && !sig; i++) { const t = base[0] + letters[i]; if (!used.has(t)) sig = t; }
+      for (let n = 2; !sig; n++) { const t = base.slice(0, 2) + n; if (!used.has(t)) sig = t; }
+    }
+    out[c.id] = sig; used.add(sig);
+  }
+  return out;
+}
+// Testo chiaro o scuro, a seconda di quanto è chiaro il colore di fondo.
+function textOn(hex) {
+  const m = /^#?([0-9a-f]{6})/i.exec(String(hex || ""));
+  if (!m) return "#fff";
+  const n = parseInt(m[1], 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.68 ? "#1c2a24" : "#fff";
+}
+// Versione più scura di un colore (per scritte su sfondo chiaro quando il colore è molto chiaro).
+function darken(hex, f = 0.6) {
+  const m = /^#?([0-9a-f]{6})/i.exec(String(hex || ""));
+  if (!m) return hex;
+  const n = parseInt(m[1], 16), ch = v => Math.round(v * f).toString(16).padStart(2, "0");
+  return "#" + ch(n >> 16) + ch((n >> 8) & 255) + ch(n & 255);
+}
+function ClientTag({ color, sigla, dashed, size = 22, fs }) {
+  const c = color || "#94a3b8";
+  const ink = textOn(c) === "#fff" ? c : darken(c);   // colore chiaro: sigla tratteggiata più scura
+  return (
+    <span className="ctag" style={dashed
+      ? { width:size, height:size, border:`1.5px dashed ${ink}`, color:ink, fontSize:fs }
+      : { width:size, height:size, background:c, color:textOn(c), fontSize:fs }}>{sigla}</span>
+  );
+}
+// Sfondo leggero del colore del cliente sopra lo sfondo normale della riga.
+const clientTint = (color, base) => `linear-gradient(${color}12, ${color}12), ${base}`;
+
 // ── Striscia del mese (calendario Verticale) ────────────────────────────────
 // Colore di fondo e colore della scritta per ogni mese (gen → dic).
 const MONTH_TINTS = [
@@ -1054,6 +1125,37 @@ function CalendarView({ focus, posts, clients, onSavePost, onDeletePost, lbl, me
   const [weekStart,   setWeekStart]   = useState(() => { const d=new Date(); d.setDate(d.getDate()-d.getDay()); return d; });
   const [editPost,    setEditPost]    = useState(null);
   const [newPostData, setNewPostData] = useState(null); // {date, clientId?, clientName?}
+  // Filtro per cliente: null = tutti. Riparte sempre da "Tutti" quando apri il calendario.
+  const [clientFilter, setClientFilter] = useState(null);
+  const fClient = clientFilter ? clients.find(c => c.id === clientFilter) || null : null;
+  const cf = fClient ? fClient.id : null;
+  const newBase = fClient ? { clientId: fClient.id, clientName: fClient.name } : {};
+  const SIG = clientSiglas(clients);
+  const filterKeepRef = useRef(null);
+  // Altezza di pulsanti filtro + avviso: il calendario del telefono si accorcia di altrettanto
+  const filterBoxRef = useRef(null);
+  const [filterH, setFilterH] = useState(0);
+  useEffect(() => {
+    const el = filterBoxRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setFilterH(el.offsetHeight));
+    ro.observe(el); setFilterH(el.offsetHeight);
+    return () => ro.disconnect();
+  }, []);
+  function pickFilter(id) {
+    // Se hai già scorso, resta sullo stesso giorno quando cambi filtro
+    if (!anchoredRef.current) {
+      const keep = [];
+      for (const c of [desktopScrollRef.current, mobileScrollRef.current]) {
+        if (!c || c.clientHeight === 0) continue;
+        const cr = c.getBoundingClientRect();
+        const el = [...c.querySelectorAll("[data-date]")].find(e => e.getBoundingClientRect().bottom > cr.top + 1);
+        if (el) keep.push({ c, ds: el.dataset.date, off: el.getBoundingClientRect().top - cr.top });
+      }
+      filterKeepRef.current = keep;
+    }
+    setClientFilter(id);
+  }
   const [tooltip,     setTooltip]     = useState(null);
   const [editingTitle,setEditingTitle]= useState(null);
   const [openMenu,    setOpenMenu]    = useState(null); // {id, field, x, y}
@@ -1127,6 +1229,23 @@ function CalendarView({ focus, posts, clients, onSavePost, onDeletePost, lbl, me
     }
   }, [posts, clients, view, winW]);
 
+  // Cambio filtro cliente: tieni la posizione (o "oggi" se non hai ancora scorso)
+  useLayoutEffect(() => {
+    if (anchoredRef.current) {
+      for (const c of [desktopScrollRef.current, mobileScrollRef.current]) {
+        if (!c || c.clientHeight === 0) continue;
+        const t = c.querySelector(anchorSelRef.current);
+        if (t) c.scrollTop += t.getBoundingClientRect().top - c.getBoundingClientRect().top - c.clientHeight / 3;
+      }
+    } else if (filterKeepRef.current) {
+      for (const k of filterKeepRef.current) {
+        const el = k.c.querySelector(`[data-date="${k.ds}"]`);
+        if (el) k.c.scrollTop += el.getBoundingClientRect().top - k.c.getBoundingClientRect().top - k.off;
+      }
+    }
+    filterKeepRef.current = null;
+  }, [clientFilter]);
+
   useEffect(() => {
     function handleClick() { setOpenMenu(null); }
     document.addEventListener("click", handleClick);
@@ -1181,10 +1300,10 @@ function CalendarView({ focus, posts, clients, onSavePost, onDeletePost, lbl, me
     });
   }
 
-  function postsFor(ds) { return posts.filter(p=>p.date===ds); }
+  function postsFor(ds) { return posts.filter(p=>p.date===ds&&(!cf||p.clientId===cf)); }
   function slotsFor(ds) {
     const d=new Date(ds+"T00:00:00"), dow=d.getDay();
-    return clients.filter(c=>c.scheduleDays?.includes(dow)&&!posts.find(p=>p.date===ds&&p.clientId===c.id));
+    return clients.filter(c=>(!cf||c.id===cf)&&c.scheduleDays?.includes(dow)&&!posts.find(p=>p.date===ds&&p.clientId===c.id));
   }
 
   async function changeStatus(post, newStatus) { await onSavePost({...post, status:newStatus}); }
@@ -1361,10 +1480,10 @@ function CalendarView({ focus, posts, clients, onSavePost, onDeletePost, lbl, me
   const showSocial = winW >= 1100;
   const showTitle  = winW >= 900;
   const COLS = showSocial
-    ? "50px 110px 1fr 108px 150px 150px 150px"
+    ? "50px 150px 1fr 108px 150px 150px 150px"
     : showTitle
-      ? "50px 110px 1fr 108px"
-      : "50px 110px 108px";
+      ? "50px 150px 1fr 108px"
+      : "50px 150px 108px";
 
   // ── vertical row ─────────────────────────────────────────────────────────
   function VertRow({ dateStr, showTitle=true, showSocial=true }) {
@@ -1393,7 +1512,7 @@ function CalendarView({ focus, posts, clients, onSavePost, onDeletePost, lbl, me
     if (dayPosts.length===0 && slots.length===0) return (
       <div
         style={{display:"grid",gridTemplateColumns:COLS,borderBottom:"1px solid var(--border)",minHeight:32,background:rowBg,cursor:"pointer",alignItems:"stretch"}}
-        onClick={()=>setNewPostData({date:dateStr})}>
+        onClick={()=>setNewPostData({date:dateStr,...newBase})}>
         <DayCell/>
         <div style={{gridColumn:"2/-1",display:"flex",alignItems:"center",padding:"0 10px",opacity:.3,fontSize:"var(--fs-xs)",color:"var(--text3)"}}>—</div>
       </div>
@@ -1404,13 +1523,14 @@ function CalendarView({ focus, posts, clients, onSavePost, onDeletePost, lbl, me
         {/* Slot rows — no post yet */}
         {slots.map((c,i) => (
           <div key={`slot_${c.id}`}
-            style={{display:"grid",gridTemplateColumns:COLS,borderBottom:"0.5px solid var(--border)",minHeight:38,background:rowBg,cursor:"pointer",alignItems:"stretch"}}
+            style={{display:"grid",gridTemplateColumns:COLS,borderBottom:"0.5px solid var(--border)",minHeight:38,background:clientTint(c.color,rowBg),cursor:"pointer",alignItems:"stretch"}}
             onClick={()=>setNewPostData({date:dateStr,clientId:c.id,clientName:c.name})}>
             <DayCell small={i>0}/>
             {/* Slot tratteggiato — span colonne cliente+titolo */}
             <div style={{gridColumn:showTitle?"2/4":"2/3",borderRight:"1px solid var(--border)",padding:0,display:"flex",alignItems:"stretch"}}>
-              <div style={{flex:1,borderLeft:`2px dashed ${c.color}`,background:c.color+"08",
-                display:"flex",alignItems:"center",padding:"0 10px",gap:8}}>
+              <div style={{flex:1,borderLeft:`4px dashed ${c.color}`,
+                display:"flex",alignItems:"center",padding:"0 10px",gap:8,minWidth:0}}>
+                <ClientTag color={c.color} sigla={SIG[c.id]} dashed/>
                 <span style={{fontSize:"var(--fs-xs)",fontWeight:600,color:c.color,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{c.name}</span>
                 <span style={{fontSize:"var(--fs-xs)",color:c.color+"88",fontWeight:400,flexShrink:0}}>+ aggiungi post</span>
               </div>
@@ -1423,12 +1543,11 @@ function CalendarView({ focus, posts, clients, onSavePost, onDeletePost, lbl, me
         {dayPosts.map((p,i) => {
           const cl=clients.find(c=>c.id===p.clientId);
           const clientColor=cl?.color||"#94a3b8";
-          const bColor=clientBorderColor(p);
           return (
             <div key={p.id}
               style={{display:"grid",gridTemplateColumns:COLS,
                 borderBottom:i===dayPosts.length-1?"1px solid var(--border)":"0.5px solid var(--border)",
-                minHeight:44,background:rowBg,alignItems:"stretch",
+                minHeight:44,background:clientTint(clientColor,rowBg),alignItems:"stretch",
                 ...(hl&&hl.postId===p.id?{outline:"2px solid var(--accent)",outlineOffset:-2,position:"relative",zIndex:1}:{})}}>
 
               <DayCell small={slots.length>0||i>0}/>
@@ -1436,8 +1555,9 @@ function CalendarView({ focus, posts, clients, onSavePost, onDeletePost, lbl, me
               {/* Cliente — bordo sinistro colore stato, nome colore cliente */}
               <div style={{borderRight:"1px solid var(--border)",padding:0,cursor:"pointer",overflow:"hidden"}}
                 onClick={e=>{e.stopPropagation();}}>
-                <div style={{height:"100%",padding:"0 10px",display:"flex",alignItems:"center",overflow:"hidden",
-                  borderLeft:`3px solid ${bColor}`}}>
+                <div style={{height:"100%",padding:"0 10px",display:"flex",alignItems:"center",gap:8,overflow:"hidden",
+                  borderLeft:`4px solid ${clientColor}`}}>
+                  <ClientTag color={clientColor} sigla={SIG[p.clientId]||autoSigla(p.clientName)}/>
                   <span style={{fontSize:"var(--fs-xs)",fontWeight:600,color:clientColor,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>
                     {p.clientName||"—"}
                   </span>
@@ -1518,6 +1638,7 @@ function CalendarView({ focus, posts, clients, onSavePost, onDeletePost, lbl, me
         onClick={e=>{e.stopPropagation();onClick();}}
         onMouseEnter={e=>setTooltip({post:p,x:e.clientX,y:e.clientY})}
         onMouseLeave={()=>setTooltip(null)}>
+        <ClientTag color={cl?.color} sigla={SIG[p.clientId]||autoSigla(p.clientName)} size={18} fs={8}/>
         <span style={{overflow:"hidden",textOverflow:"ellipsis",flex:1,fontWeight:600}}>{p.title||p.clientName||"Post"}</span>
       </div>
     );
@@ -1554,10 +1675,32 @@ function CalendarView({ focus, posts, clients, onSavePost, onDeletePost, lbl, me
           <button className="btn btn-ghost btn-sm" onClick={goToday} style={{display:"flex",alignItems:"center",gap:5}}>
             <Icon name="calendar" size={13}/> Oggi
           </button>
-          <button className="btn btn-primary btn-sm" onClick={()=>setNewPostData({date:today()})} style={{display:"flex",alignItems:"center",gap:5}}>
+          <button className="btn btn-primary btn-sm" onClick={()=>setNewPostData({date:today(),...newBase})} style={{display:"flex",alignItems:"center",gap:5}}>
             <Icon name="plus" size={13}/> Nuovo Post
           </button>
         </div>
+      </div>
+
+      {/* FILTRO CLIENTI */}
+      <div ref={filterBoxRef} style={{display:"flow-root"}}>
+      {clients.length>0 && (
+        <div className="cal-filter">
+          <button className={"cf-chip all"+(!cf?" on":"")} onClick={()=>pickFilter(null)}>Tutti</button>
+          {clients.map(c=>{ const on=cf===c.id; return (
+            <button key={c.id} className={"cf-chip"+(on?" on":"")} onClick={()=>pickFilter(on?null:c.id)}
+              style={on?{background:c.color,borderColor:c.color,color:textOn(c.color)}:undefined}>
+              <span className="cf-dot" style={{background:on?textOn(c.color):c.color}}/>
+              <span style={{overflow:"hidden",textOverflow:"ellipsis"}}>{c.name}</span>
+            </button>
+          );})}
+        </div>
+      )}
+      {fClient && (
+        <div className="cal-fbanner" style={{borderLeft:`4px solid ${fClient.color}`}}>
+          <span>Stai vedendo solo: <b>{fClient.name}</b></span>
+          <button onClick={()=>pickFilter(null)}>Mostra tutti</button>
+        </div>
+      )}
       </div>
 
       {/* DESKTOP VIEWS */}
@@ -1622,11 +1765,12 @@ function CalendarView({ focus, posts, clients, onSavePost, onDeletePost, lbl, me
             {weekDays.map((d,i)=>{
               const ds=isoDate(d.getFullYear(),d.getMonth(),d.getDate()),isToday=ds===today();
               return(
-                <div key={i} className={"cal-cell"+(isToday?" today":"")} style={{minHeight:200}} onClick={()=>setNewPostData({date:ds})}>
+                <div key={i} className={"cal-cell"+(isToday?" today":"")} style={{minHeight:200}} onClick={()=>setNewPostData({date:ds,...newBase})}>
                   {slotsFor(ds).map(c=>(
                     <div key={c.id} className="cal-tag"
                       style={{background:c.color+"15",border:`1px dashed ${c.color}99`,color:c.color}}
-                      onClick={e=>{e.stopPropagation();setNewPostData({date:ds});}}>
+                      onClick={e=>{e.stopPropagation();setNewPostData({date:ds,clientId:c.id,clientName:c.name});}}>
+                      <ClientTag color={c.color} sigla={SIG[c.id]} dashed size={18} fs={8}/>
                       <span style={{overflow:"hidden",textOverflow:"ellipsis",flex:1,fontWeight:500}}>{c.name}</span>
                     </div>
                   ))}
@@ -1667,24 +1811,24 @@ function CalendarView({ focus, posts, clients, onSavePost, onDeletePost, lbl, me
           <span style={{fontSize:"var(--fs)",fontWeight:700,color:"var(--text)"}}>Calendario</span>
           <div style={{display:"flex",gap:7}}>
             <button className="btn btn-ghost btn-sm" onClick={goToday} style={{display:"flex",alignItems:"center",gap:4}}><Icon name="calendar" size={12}/> Oggi</button>
-            <button className="btn btn-primary btn-sm" onClick={()=>setNewPostData({date:today()})} style={{display:"flex",alignItems:"center",gap:4}}><Icon name="plus" size={12}/></button>
+            <button className="btn btn-primary btn-sm" onClick={()=>setNewPostData({date:today(),...newBase})} style={{display:"flex",alignItems:"center",gap:4}}><Icon name="plus" size={12}/></button>
           </div>
         </div>
         <MobileCalendar posts={posts} clients={clients} vertDays={vertDays}
-          postsFor={postsFor} slotsFor={slotsFor} clientBorderColor={clientBorderColor}
-          onSlotClick={ds=>setNewPostData({date:ds})}
+          postsFor={postsFor} slotsFor={slotsFor} clientBorderColor={clientBorderColor} siglas={SIG}
+          onSlotClick={ds=>setNewPostData({date:ds,...newBase})}
           onClientSlotClick={(ds,c)=>setNewPostData({date:ds,clientId:c.id,clientName:c.name})}
           onPostClick={p=>setEditPost(p)}
           scrollRef={mobileScrollRef}
           onScroll={e=>handleScroll(e.currentTarget,"mobile")}
-          onUserScroll={releaseAnchor} highlight={hl}/>
+          onUserScroll={releaseAnchor} highlight={hl} extraTop={filterH}/>
       </div>
     </div>
   );
 }
 
 /* ─── MOBILE CALENDAR ────────────────────────────────────────────────────── */
-function MobileCalendar({ posts, clients, vertDays, postsFor, slotsFor, clientBorderColor, onSlotClick, onClientSlotClick, onPostClick, scrollRef, onScroll, onUserScroll, highlight }) {
+function MobileCalendar({ posts, clients, vertDays, postsFor, slotsFor, clientBorderColor, siglas = {}, extraTop = 0, onSlotClick, onClientSlotClick, onPostClick, scrollRef, onScroll, onUserScroll, highlight }) {
 
   const PMAP = {
     "Instagram": {bg:"#f3e5ff", stroke:"#9c27b0"},
@@ -1709,7 +1853,6 @@ function MobileCalendar({ posts, clients, vertDays, postsFor, slotsFor, clientBo
   function PostCard({p, isToday}) {
     const sc = STATUS_COLORS[p.status] || STATUS_COLORS["Da Editare"];
     const cl = clients.find(c=>c.id===p.clientId);
-    const bColor = clientBorderColor(p);
     const plats = p.platform==="Tutte"?["Instagram","Facebook","TikTok"]:p.platform?[p.platform]:[];
     const socialState = [
       {key:"igStatus",plat:"Instagram"},
@@ -1724,7 +1867,7 @@ function MobileCalendar({ posts, clients, vertDays, postsFor, slotsFor, clientBo
           borderBottom:"0.5px solid var(--border)",
           ...(highlight&&highlight.postId===p.id?{outline:"2px solid var(--accent)",outlineOffset:-2,position:"relative",zIndex:1}:{})}}>
         <div style={{display:"flex",alignItems:"center",gap:5}}>
-          <div style={{width:3,height:28,borderRadius:2,background:bColor,flexShrink:0}}/>
+          <ClientTag color={cl?.color} sigla={siglas[p.clientId]||autoSigla(p.clientName)} size={24}/>
           <div style={{flex:1,minWidth:0}}>
             <div style={{display:"flex",alignItems:"center",gap:4}}>
               <span style={{fontSize:"var(--fs-xs)",fontWeight:700,color:cl?.color||"var(--text)",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>
@@ -1741,7 +1884,7 @@ function MobileCalendar({ posts, clients, vertDays, postsFor, slotsFor, clientBo
           </span>
         </div>
         {(plats.length>0||activeSocial)&&(
-          <div style={{display:"flex",alignItems:"center",gap:4,paddingLeft:8}}>
+          <div style={{display:"flex",alignItems:"center",gap:4,paddingLeft:29}}>
             <div style={{display:"flex",gap:3}}>
               {plats.map(pl=><PlatIcon key={pl} name={pl}/>)}
             </div>
@@ -1762,7 +1905,7 @@ function MobileCalendar({ posts, clients, vertDays, postsFor, slotsFor, clientBo
        Chrome and iOS Safari, unlike flex:1 inside ambiguous parent chains
        which can collapse to 0 height and freeze/hide the scroll area. */
     <div id="cal-scroll-body-mobile" ref={scrollRef} onScroll={onScroll} onWheel={onUserScroll} onTouchStart={onUserScroll} onPointerDown={onUserScroll}
-      style={{overflowY:"scroll",WebkitOverflowScrolling:"touch",height:"calc(100dvh - 118px - env(safe-area-inset-bottom, 0px))"}}>
+      style={{overflowY:"scroll",WebkitOverflowScrolling:"touch",height:`calc(100dvh - ${118 + (extraTop || 0)}px - env(safe-area-inset-bottom, 0px))`}}>
       {groupByMonth(vertDays).map(g=>(<MonthStrip key={g.key} m={g.m}>{g.days.map(ds=>{
         const d=new Date(ds+"T00:00:00");
         const isToday=ds===today();
@@ -1812,16 +1955,14 @@ function MobileCalendar({ posts, clients, vertDays, postsFor, slotsFor, clientBo
             {/* Slots */}
             {slots.map((c,si)=>(
               <div key={c.id} style={{display:"flex",borderBottom:"0.5px solid var(--border)",minHeight:38,
-                background:isToday?"var(--accentbg)":isWeekend?"var(--surface2)":"var(--surface)",
+                background:clientTint(c.color,isToday?"var(--accentbg)":isWeekend?"var(--surface2)":"var(--surface)"),
                 cursor:"pointer",alignItems:"stretch"}}
                 onClick={()=>onClientSlotClick(ds,c)}>
                 {dayCell(si>0)}
-                <div style={{flex:1,display:"flex",alignItems:"center",padding:"0 8px"}}>
-                  <div style={{borderLeft:`2px dashed ${c.color}`,background:c.color+"08",flex:1,
-                    display:"flex",alignItems:"center",gap:7,padding:"6px 8px",borderRadius:"0 4px 4px 0"}}>
-                    <span style={{fontSize:10,fontWeight:700,color:c.color}}>{c.name}</span>
-                    <span style={{fontSize:9,color:c.color+"88"}}>+ aggiungi post</span>
-                  </div>
+                <div style={{flex:1,minWidth:0,display:"flex",alignItems:"center",gap:7,padding:"6px 8px",borderLeft:`4px dashed ${c.color}`}}>
+                  <ClientTag color={c.color} sigla={siglas[c.id]||autoSigla(c.name)} dashed size={24}/>
+                  <span style={{fontSize:10,fontWeight:700,color:c.color,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{c.name}</span>
+                  <span style={{fontSize:9,color:c.color+"99",whiteSpace:"nowrap"}}>+ aggiungi post</span>
                 </div>
               </div>
             ))}
@@ -1829,9 +1970,9 @@ function MobileCalendar({ posts, clients, vertDays, postsFor, slotsFor, clientBo
             {/* Ogni post del giorno ha la sua data ripetuta a sinistra */}
             {dayPosts.map((p,pi)=>(
               <div key={p.id} style={{display:"flex",borderBottom:"none",
-                background:isToday?"var(--accentbg)":isWeekend?"var(--surface2)":"var(--surface)",alignItems:"stretch"}}>
+                background:clientTint(clients.find(c=>c.id===p.clientId)?.color||"#94a3b8",isToday?"var(--accentbg)":isWeekend?"var(--surface2)":"var(--surface)"),alignItems:"stretch"}}>
                 {dayCell(slots.length>0||pi>0)}
-                <div style={{flex:1,minWidth:0}}>
+                <div style={{flex:1,minWidth:0,borderLeft:`4px solid ${clients.find(c=>c.id===p.clientId)?.color||"#94a3b8"}`}}>
                   <PostCard p={p} isToday={isToday}/>
                 </div>
               </div>
@@ -2428,6 +2569,17 @@ function ClientModal({ client, onSave, onClose }) {
         </div>
         <div style={{ padding:20, display:"flex", flexDirection:"column", gap:14 }}>
           <MField label="Nome Cliente"><input className="input" value={form.name} onChange={e=>upd("name",e.target.value)} placeholder="es. Gymmi's"/></MField>
+          <MField label="Sigla nel calendario (facoltativa)">
+            <div style={{ display:"flex", alignItems:"center", gap:10, flexWrap:"wrap" }}>
+              <input className="input" data-sigla value={form.sigla||""} style={{ width:90, flex:"none", textTransform:"uppercase" }}
+                onChange={e=>upd("sigla", e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,"").slice(0,3))}
+                placeholder={autoSigla(form.name)}/>
+              <ClientTag color={form.color} sigla={(form.sigla||"").trim()||autoSigla(form.name)} size={26}/>
+              <span style={{ fontSize:"var(--fs-xs)", color:"var(--text2)", flex:1, minWidth:160 }}>
+                2 o 3 lettere. Se la lasci vuota viene creata da sola dal nome.
+              </span>
+            </div>
+          </MField>
           <MField label="Piattaforme"><input className="input" value={form.platform} onChange={e=>upd("platform",e.target.value)} placeholder="es. Instagram, Facebook, TikTok"/></MField>
           <MField label="Colore Brand">
             <div style={{ display:"flex", flexWrap:"wrap", gap:5, marginBottom:8 }}>
